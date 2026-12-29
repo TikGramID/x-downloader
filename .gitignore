@@ -1,0 +1,13 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Tools lokal (jangan di-commit)
+.tools/
+
+# Node (kalau nanti dipakai)
+node_modules/
+
+# environment / rahasia
+.env
+.env.*

@@ -1,0 +1,354 @@
+// X Downloader — logika utama (fetch tweet via FxTwitter API, unduh media, riwayat).
+import { sb, addEntry, loadHistory, removeEntry, clearHistory } from "./history.js";
+
+const $input = document.getElementById("url-input");
+const $fetch = document.getElementById("fetch-btn");
+const $err = document.getElementById("error-box");
+const $result = document.getElementById("result");
+const $histList = document.getElementById("history-list");
+const $histEmpty = document.getElementById("history-empty");
+const $clearHist = document.getElementById("clear-history");
+const $badge = document.getElementById("sync-badge");
+
+const API_ENDPOINTS = [
+  (id) => `https://api.fxtwitter.com/status/${id}`,
+  (id) => `https://api.vxtwitter.com/Twitter/status/${id}`,
+];
+
+/* ---------- Util ---------- */
+
+function parseTweetId(raw) {
+  const s = (raw || "").trim();
+  if (!s) return null;
+  if (/^\d{5,}$/.test(s)) return s; // ID telanjang
+  let u;
+  try { u = new URL(s); } catch { return null; }
+  const m = u.pathname.match(/\/status(?:es)?\/(\d+)/);
+  return m ? m[1] : null;
+}
+
+function fmtBitrate(bps) {
+  if (!bps) return "";
+  const mbps = Number(bps) / 1e6;
+  return mbps >= 1 ? `${mbps.toFixed(1)} Mbps` : `${Math.round(Number(bps) / 1e3)} kbps`;
+}
+
+function fmtDate(iso) {
+  try {
+    return new Date(iso).toLocaleString("id-ID", {
+      day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+  } catch { return ""; }
+}
+
+function el(tag, attrs = {}, children = []) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k === "html") n.innerHTML = v;
+    else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  for (const c of [].concat(children)) if (c) n.appendChild(c);
+  return n;
+}
+
+function showError(msg) {
+  $err.textContent = msg;
+  $err.hidden = !msg;
+}
+
+function setLoading(on) {
+  $fetch.disabled = on;
+  $fetch.querySelector(".btn-label").textContent = on ? "Mencari…" : "Cari";
+  $fetch.querySelector(".spinner").hidden = !on;
+}
+
+/* ---------- Download media ---------- */
+
+async function downloadMedia(url, filename) {
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = el("a", { href: objUrl, download: filename });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+  } catch {
+    // CORS/network gagal -> buka langsung (klik kanan -> Save link as / simpan).
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+function safeName(...parts) {
+  return parts
+    .filter(Boolean)
+    .join("_")
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .slice(0, 120);
+}
+
+/* ---------- Normalisasi respons API ---------- */
+
+function normalizeFx(t) {
+  const author = {
+    name: t.author?.name || "",
+    handle: t.author?.screen_name || "",
+    avatar: t.author?.avatar_url || "",
+  };
+  const media = (t.media?.all || []).map((m) => {
+    if (m.type === "photo") return { type: "photo", url: m.url, width: m.width, height: m.height };
+    const mp4s = (m.formats || []).filter((f) => f.type === "mp4");
+    return {
+      type: m.type === "gif" ? "gif" : "video",
+      thumbnail: m.thumbnail_url || "",
+      duration: m.duration || 0,
+      mp4s: mp4s.sort((a, b) => Number(a.bitrate || 0) - Number(b.bitrate || 0)),
+    };
+  });
+  return { author, text: t.text || "", media, tweetUrl: t.url || "" };
+}
+
+function normalizeVx(d) {
+  const media = (d.media_extended || []).map((m) => {
+    if (m.type === "image") return { type: "photo", url: m.url };
+    return {
+      type: m.type === "gif" ? "gif" : "video",
+      thumbnail: m.thumbnail_url || "",
+      duration: 0,
+      mp4s: (m.variants || [])
+        .filter((v) => (v.type || "").includes("mp4"))
+        .map((v) => ({ url: v.url, bitrate: Number(v.bitrate || 0) })),
+    };
+  });
+  return {
+    author: { name: d.user_name || "", handle: d.user_screen_name || "", avatar: d.user_profile_image_url_https || "" },
+    text: d.text || "",
+    media,
+    tweetUrl: d.tweetURL || "",
+  };
+}
+
+async function fetchTweet(id) {
+  let lastErr = "Tweet tidak ditemukan.";
+  for (const ep of API_ENDPOINTS) {
+    try {
+      const res = await fetch(ep(id), { headers: { Accept: "application/json" } });
+      if (res.status === 404) { lastErr = "Tweet tidak ditemukan (mungkin dihapus atau akun privat)."; continue; }
+      if (!res.ok) { lastErr = `API mengembalikan error ${res.status}.`; continue; }
+      const data = await res.json();
+      if (data.code && data.code !== 200) { lastErr = data.message || "Tweet tidak ditemukan."; continue; }
+      return data.tweet ? normalizeFx(data.tweet) : normalizeVx(data);
+    } catch (e) {
+      lastErr = "Gagal menghubungi server. Periksa koneksi internet.";
+      console.warn(e);
+    }
+  }
+  throw new Error(lastErr);
+}
+
+/* ---------- Render hasil ---------- */
+
+function mediaItemEl(item, tweet) {
+  const wrap = el("div", { class: "media-item" });
+  const base = safeName(tweet.author.handle, tweet.tweet_id, "x");
+
+  if (item.type === "photo") {
+    wrap.appendChild(el("img", { src: item.url, loading: "lazy", alt: "foto tweet" }));
+    const foot = el("div", { class: "media-foot" }, [
+      el("span", { class: "media-label", text: "Foto (resolusi asli)" }),
+    ]);
+    const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh foto" });
+    btn.addEventListener("click", () =>
+      downloadMedia(item.url, `${base}.jpg`));
+    foot.appendChild(btn);
+    wrap.appendChild(foot);
+    return wrap;
+  }
+
+  // video / gif
+  const video = el("video", {
+    src: item.mp4s.length ? item.mp4s[item.mp4s.length - 1].url : item.thumbnail,
+    poster: item.thumbnail || undefined,
+    controls: true,
+    preload: "metadata",
+    playsinline: true,
+  });
+  wrap.appendChild(video);
+
+  const foot = el("div", { class: "media-foot" });
+  const dur = item.duration ? ` · ${Math.round(item.duration)} dtk` : "";
+  foot.appendChild(el("span", { class: "media-label", text: (item.type === "gif" ? "GIF" : "Video") + dur }));
+
+  if (item.mp4s.length > 1) {
+    const sel = el("select", { class: "quality", title: "Pilih kualitas" });
+    for (const f of item.mp4s) {
+      const h = f.height ? `${f.height}p` : "";
+      const opt = el("option", {
+        value: f.url,
+        text: [h || fmtBitrate(f.bitrate), fmtBitrate(f.bitrate)].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "),
+      });
+      if (f === item.mp4s[item.mp4s.length - 1]) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    foot.appendChild(sel);
+  }
+
+  const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh" });
+  btn.addEventListener("click", async () => {
+    const url = foot.querySelector(".quality")?.value || item.mp4s[item.mp4s.length - 1]?.url;
+    if (!url) return;
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = "Mengunduh…";
+    const ext = item.type === "gif" ? "mp4" : "mp4";
+    await downloadMedia(url, `${base}.${ext}`);
+    btn.disabled = false;
+    btn.textContent = old;
+
+    await addEntry({
+      tweet_id: tweet.tweet_id,
+      tweet_url: tweet.tweetUrl || `https://x.com/i/status/${tweet.tweet_id}`,
+      author: `@${tweet.author.handle}`,
+      text: tweet.text,
+      media_type: item.type,
+      media_url: url,
+      thumb: item.thumbnail || item.url || "",
+      quality: foot.querySelector(".quality")?.selectedOptions[0]?.textContent || "",
+    });
+    renderHistory();
+  });
+  foot.appendChild(btn);
+  wrap.appendChild(foot);
+  return wrap;
+}
+
+function renderTweet(data, id) {
+  const tweet = { ...data, tweet_id: id };
+  $result.innerHTML = "";
+
+  const card = el("div", { class: "tweet-card" });
+
+  // head: avatar + nama
+  const head = el("div", { class: "tweet-head" });
+  if (data.author.avatar) head.appendChild(el("img", { class: "avatar", src: data.author.avatar, alt: "" }));
+  head.appendChild(el("div", { class: "tweet-author" }, [
+    el("div", { class: "name", text: data.author.name || "Pengguna X" }),
+    el("div", { class: "handle", text: data.author.handle ? `@${data.author.handle}` : "" }),
+  ]));
+  card.appendChild(head);
+
+  if (data.text) card.appendChild(el("p", { class: "tweet-text", text: data.text }));
+
+  // media
+  const photos = data.media.filter((m) => m.type === "photo");
+  const others = data.media.filter((m) => m.type !== "photo");
+
+  if (photos.length > 1) {
+    const grid = el("div", { class: "photo-grid" });
+    for (const p of photos) grid.appendChild(el("div", { class: "photo-cell" }, [el("img", { src: p.url, loading: "lazy", alt: "" })]));
+    card.appendChild(el("div", { class: "media-grid" }, [grid]));
+    // tombol unduh per foto di bawah grid
+    const foot = el("div", { class: "media-foot" });
+    foot.appendChild(el("span", { class: "media-label", text: `${photos.length} foto — resolusi asli` }));
+    photos.forEach((p, i) => {
+      const b = el("button", { class: "btn btn-ghost btn-sm", text: `⬇ Foto ${i + 1}` });
+      b.addEventListener("click", () => downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`));
+      foot.appendChild(b);
+    });
+    card.appendChild(foot);
+  } else {
+    const grid = el("div", { class: "media-grid" });
+    for (const m of [...photos, ...others]) grid.appendChild(mediaItemEl(m, tweet));
+    card.appendChild(grid);
+  }
+
+  if (!data.media.length) {
+    card.appendChild(el("p", { class: "muted", text: "Tweet ini tidak memiliki media (video/foto)." }));
+  }
+
+  $result.appendChild(card);
+  $result.hidden = false;
+}
+
+/* ---------- Riwayat ---------- */
+
+async function renderHistory() {
+  const items = await loadHistory();
+  $histList.innerHTML = "";
+  $histEmpty.hidden = items.length > 0;
+  $clearHist.hidden = items.length === 0;
+
+  for (const it of items) {
+    const chipClass = it.media_type === "photo" ? "chip-photo" : it.media_type === "gif" ? "chip-gif" : "chip-video";
+    const chipText = it.media_type === "photo" ? "FOTO" : it.media_type === "gif" ? "GIF" : "VIDEO";
+    const row = el("div", { class: "hist-item" });
+    if (it.thumb) row.appendChild(el("img", { class: "hist-thumb", src: it.thumb, loading: "lazy", alt: "" }));
+    row.appendChild(el("div", { class: "hist-info" }, [
+      el("div", { class: "hist-top" }, [
+        el("span", { class: "chip " + chipClass, text: chipText }),
+        el("span", { class: "who", text: it.author || "" }),
+      ]),
+      el("div", { class: "hist-sub", text: `${(it.text || "").slice(0, 90)}${(it.text || "").length > 90 ? "…" : ""} · ${fmtDate(it.created_at)}` }),
+    ]));
+    const del = el("button", { class: "hist-del", title: "Hapus dari riwayat", text: "✕" });
+    del.addEventListener("click", async () => {
+      await removeEntry(it);
+      renderHistory();
+    });
+    row.appendChild(del);
+    $histList.appendChild(row);
+  }
+}
+
+$clearHist.addEventListener("click", async () => {
+  if (!confirm("Hapus semua riwayat download?")) return;
+  await clearHistory();
+  renderHistory();
+});
+
+/* ---------- Status badge Supabase ---------- */
+
+function setBadge() {
+  if (sb) {
+    $badge.textContent = "DB: Supabase ☁️";
+    $badge.className = "badge badge-on";
+  } else {
+    $badge.textContent = "DB: lokal";
+    $badge.className = "badge badge-off";
+    $badge.title = "Riwayat tersimpan di browser. Isi js/config.js untuk sinkron ke Supabase.";
+  }
+}
+
+/* ---------- Events ---------- */
+
+async function doFetch() {
+  showError("");
+  const id = parseTweetId($input.value);
+  if (!id) {
+    showError("Link tidak valid. Contoh: https://x.com/username/status/1234567890");
+    return;
+  }
+  setLoading(true);
+  $result.hidden = true;
+  try {
+    const data = await fetchTweet(id);
+    renderTweet(data, id);
+  } catch (e) {
+    showError(e.message || "Terjadi kesalahan.");
+  } finally {
+    setLoading(false);
+  }
+}
+
+$fetch.addEventListener("click", doFetch);
+$input.addEventListener("keydown", (e) => { if (e.key === "Enter") doFetch(); });
+
+/* ---------- Init ---------- */
+setBadge();
+renderHistory();
