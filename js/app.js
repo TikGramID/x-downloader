@@ -309,8 +309,20 @@ function mediaItemEl(item, tweet) {
       el("a", { href: item.url, target: "_blank", rel: "noopener", class: "btn btn-ghost btn-sm", text: "⧉ Buka" }),
     ]);
     const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh foto" });
-    btn.addEventListener("click", () =>
-      downloadMedia(item.url, `${base}.jpg`, btn, "image/jpeg"));
+    btn.addEventListener("click", async () => {
+      await downloadMedia(item.url, `${base}.jpg`, btn, "image/jpeg");
+      await addEntry({
+        tweet_id: tweet.tweet_id,
+        tweet_url: tweet.tweetUrl || `https://x.com/i/status/${tweet.tweet_id}`,
+        author: `@${tweet.author.handle}`,
+        text: tweet.text,
+        media_type: "photo",
+        media_url: item.url,
+        thumb: item.url,
+        quality: "",
+      });
+      renderHistory();
+    });
     foot.appendChild(btn);
     wrap.appendChild(foot);
     return wrap;
@@ -418,7 +430,20 @@ function renderTweet(data, id) {
     foot.appendChild(el("span", { class: "media-label", text: `${photos.length} foto — resolusi asli` }));
     photos.forEach((p, i) => {
       const b = el("button", { class: "btn btn-ghost btn-sm", text: `⬇ Foto ${i + 1}` });
-      b.addEventListener("click", () => downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`, b, "image/jpeg"));
+      b.addEventListener("click", async () => {
+        await downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`, b, "image/jpeg");
+        await addEntry({
+          tweet_id: tweet.tweet_id,
+          tweet_url: tweet.tweetUrl || `https://x.com/i/status/${tweet.tweet_id}`,
+          author: `@${tweet.author.handle}`,
+          text: tweet.text,
+          media_type: "photo",
+          media_url: p.url,
+          thumb: p.url,
+          quality: "",
+        });
+        renderHistory();
+      });
       foot.appendChild(b);
     });
     card.appendChild(foot);
