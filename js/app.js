@@ -123,22 +123,44 @@ function triggerDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(objUrl), 120_000);
 }
 
-async function downloadMedia(url, filename, btn) {
-  // iOS/Safari: download blob sering diblokir di luar user-gesture atau malah
-  // diputar -> buka media langsung di tab baru (simpan lewat Share / long-press).
-  if (isIOS) {
-    window.open(url, "_blank", "noopener");
-    return;
+// iOS: pakai Web Share API supaya muncul menu native "Save Video"/"Save Image"
+// yang menyimpan langsung ke Galeri/Photos. Return: "shared" | "cancelled" | "failed".
+async function tryShareFile(blob, filename, mime) {
+  if (!navigator.share) return "failed";
+  try {
+    const file = new File([blob], filename, { type: mime || blob.type || "application/octet-stream" });
+    if (navigator.canShare && !navigator.canShare({ files: [file] })) return "failed";
+    await navigator.share({ files: [file] });
+    return "shared";
+  } catch (e) {
+    // AbortError = user menutup menu share; NotAllowedError = gesture kedaluwarsa
+    // (fetch lama) -> coba lagi di ketukan berikutnya.
+    if (e && (e.name === "AbortError" || e.name === "NotAllowedError")) return "cancelled";
+    return "failed";
+  }
+}
+
+async function downloadMedia(url, filename, btn, mime) {
+  const useShare = isIOS && typeof navigator !== "undefined" && !!navigator.share;
+
+  // Blob sudah siap (ketukan kedua+) — iOS: langsung munculkan menu share (gesture baru).
+  if (useShare && blobCache.has(url)) {
+    const r = await tryShareFile(blobCache.get(url), filename, mime);
+    if (r === "shared") {
+      toast("Pilih «Save Video» / «Save Image» di menu bagikan agar masuk ke Galeri.", 6500);
+      return;
+    }
+    if (r === "cancelled") return;
+    // failed -> lanjut ke fetch/open di bawah
   }
 
-  // Blob sudah siap (ketukan kedua / ketiga) -> langsung simpan.
-  if (blobCache.has(url)) {
+  // Android/Desktop: blob ter-cache -> simpan langsung.
+  if (!useShare && blobCache.has(url)) {
     triggerDownload(blobCache.get(url), filename);
     toast("Media tersimpan. Cek notifikasi atau folder Downloads.");
     return;
   }
 
-  const oldLabel = btn ? btn.textContent : "";
   const setBtn = (txt) => { if (btn) btn.textContent = txt; };
   if (btn) btn.disabled = true;
   try {
@@ -148,6 +170,26 @@ async function downloadMedia(url, filename, btn) {
       else setBtn("Mengunduh…");
     });
     blobCache.set(url, blob);
+
+    if (useShare) {
+      const r = await tryShareFile(blob, filename, mime);
+      if (r === "shared") {
+        toast("Pilih «Save Video» / «Save Image» di menu bagikan agar masuk ke Galeri.", 6500);
+        setBtn("⬇ Simpan lagi");
+        return;
+      }
+      if (r === "failed") {
+        toast("Menu bagikan tidak tersedia — media dibuka di tab baru. Simpan lewat menu ⬆ Safari.", 6500);
+        window.open(url, "_blank", "noopener");
+        setBtn("⬇ Coba lagi");
+        return;
+      }
+      // cancelled (gesture kedaluwarsa): blob tersimpan, minta ketukan kedua.
+      toast("Tekan tombol ini sekali lagi untuk memunculkan menu «Save Video» / «Save Image».", 6500);
+      setBtn("⬇ Simpan ke Galeri");
+      return;
+    }
+
     setBtn("Menyimpan…");
     triggerDownload(blob, filename);
     // Kalau browser memblokir download otomatis, ketukan berikutnya pakai cache.
@@ -155,12 +197,11 @@ async function downloadMedia(url, filename, btn) {
     setBtn("⬇ Simpan lagi");
   } catch (e) {
     console.warn("Download gagal:", e);
-    toast("Gagal unduh langsung — media dibuka di tab baru. Simpan lewat menu ⋮ browser.", 6500);
+    toast("Gagal memuat media — dibuka di tab baru. Simpan lewat menu browser.", 6500);
     window.open(url, "_blank", "noopener");
     setBtn("⬇ Coba lagi");
   } finally {
     if (btn) btn.disabled = false;
-    if (btn && !btn.textContent) btn.textContent = oldLabel;
   }
 }
 
@@ -256,7 +297,7 @@ function mediaItemEl(item, tweet) {
     ]);
     const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh foto" });
     btn.addEventListener("click", () =>
-      downloadMedia(item.url, `${base}.jpg`, btn));
+      downloadMedia(item.url, `${base}.jpg`, btn, "image/jpeg"));
     foot.appendChild(btn);
     wrap.appendChild(foot);
     return wrap;
@@ -315,7 +356,7 @@ function mediaItemEl(item, tweet) {
   btn.addEventListener("click", async () => {
     const url = foot.querySelector(".quality")?.value || item.defaultUrl;
     if (!url) return;
-    await downloadMedia(url, `${base}.mp4`, btn);
+    await downloadMedia(url, `${base}.mp4`, btn, "video/mp4");
 
     await addEntry({
       tweet_id: tweet.tweet_id,
@@ -364,7 +405,7 @@ function renderTweet(data, id) {
     foot.appendChild(el("span", { class: "media-label", text: `${photos.length} foto — resolusi asli` }));
     photos.forEach((p, i) => {
       const b = el("button", { class: "btn btn-ghost btn-sm", text: `⬇ Foto ${i + 1}` });
-      b.addEventListener("click", () => downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`, b));
+      b.addEventListener("click", () => downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`, b, "image/jpeg"));
       foot.appendChild(b);
     });
     card.appendChild(foot);
