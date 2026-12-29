@@ -128,8 +128,9 @@ function triggerDownload(blob, filename) {
 async function tryShareFile(blob, filename, mime) {
   if (!navigator.share) return "failed";
   try {
+    // Catatan: jangan gerbangi dengan canShare({files}) — di sebagian versi iOS
+    // canShare bisa keliru mengembalikan false. Langsung coba share saja.
     const file = new File([blob], filename, { type: mime || blob.type || "application/octet-stream" });
-    if (navigator.canShare && !navigator.canShare({ files: [file] })) return "failed";
     await navigator.share({ files: [file] });
     return "shared";
   } catch (e) {
@@ -140,8 +141,18 @@ async function tryShareFile(blob, filename, mime) {
   }
 }
 
+// Hitung kegagalan share per-URL; setelah 2x gagal, buka langsung + panduan.
+const shareFails = new Map();
+
 async function downloadMedia(url, filename, btn, mime) {
   const useShare = isIOS && typeof navigator !== "undefined" && !!navigator.share;
+
+  // Share sudah 2x gagal -> jangan ulangi; buka langsung + beri panduan jelas.
+  if (useShare && (shareFails.get(url) || 0) >= 2) {
+    toast("Menu share tidak tersedia di browser ini. Media dibuka di tab — simpan lewat menu browser (bagikan/⬆).", 8000);
+    window.open(url, "_blank", "noopener");
+    return;
+  }
 
   // Blob sudah siap (ketukan kedua+) — iOS: langsung munculkan menu share (gesture baru).
   if (useShare && blobCache.has(url)) {
@@ -151,6 +162,7 @@ async function downloadMedia(url, filename, btn, mime) {
       return;
     }
     if (r === "cancelled") return;
+    shareFails.set(url, (shareFails.get(url) || 0) + 1);
     // failed -> lanjut ke fetch/open di bawah
   }
 
@@ -179,6 +191,7 @@ async function downloadMedia(url, filename, btn, mime) {
         return;
       }
       if (r === "failed") {
+        shareFails.set(url, (shareFails.get(url) || 0) + 1);
         toast("Menu bagikan tidak tersedia — media dibuka di tab baru. Simpan lewat menu ⬆ Safari.", 6500);
         window.open(url, "_blank", "noopener");
         setBtn("⬇ Coba lagi");
@@ -423,6 +436,14 @@ function renderTweet(data, id) {
 
   if (!data.media.length) {
     card.appendChild(el("p", { class: "muted", text: "Tweet ini tidak memiliki media (video/foto)." }));
+  }
+
+  // Panduan khusus iPhone (juga jadi penanda versi baru):
+  if (isIOS) {
+    card.appendChild(el("div", {
+      class: "ios-hint",
+      text: "📱 Cara simpan ke Galeri: ketuk «Unduh» → tunggu progres selesai → pilih «Save Video» / «Save Image» di menu yang muncul. Jika menu tidak muncul, ketuk tombolnya sekali lagi.",
+    }));
   }
 
   $result.appendChild(card);

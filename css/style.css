@@ -399,6 +399,18 @@ select.quality {
 
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+/* ---------- Panduan iOS ---------- */
+.ios-hint {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(29, 155, 240, 0.1);
+  border: 1px solid rgba(29, 155, 240, 0.35);
+  color: #9cd0f5;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
 [hidden] { display: none !important; }
 
 @media (max-width: 560px) {
