@@ -70,26 +70,91 @@ function setLoading(on) {
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
-async function downloadMedia(url, filename) {
+// Cache blob per-URL: ketukan kedua langsung menyimpan tanpa fetch ulang.
+// Penting di Android/Chrome: user-gesture kedaluwarsa setelah ~5 dtk, jadi
+// download otomatis pasca-fetch bisa diblokir — ketukan baru mengatasinya.
+const blobCache = new Map();
+
+function toast(msg, ms = 4500) {
+  let t = document.getElementById("toast");
+  if (!t) {
+    t = el("div", { id: "toast", class: "toast" });
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+async function streamFetch(url, onProgress) {
+  const res = await fetch(url, { mode: "cors" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const total = Number(res.headers.get("Content-Length") || 0);
+  if (!res.body || !total || !res.body.getReader) {
+    onProgress?.(-1);
+    return await res.blob();
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress?.(received / total);
+  }
+  return new Blob(chunks, { type: res.headers.get("Content-Type") || "video/mp4" });
+}
+
+function triggerDownload(blob, filename) {
+  const objUrl = URL.createObjectURL(blob);
+  const a = el("a", { href: objUrl, download: filename });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 120_000);
+}
+
+async function downloadMedia(url, filename, btn) {
   // iOS/Safari: download blob sering diblokir di luar user-gesture atau malah
   // diputar -> buka media langsung di tab baru (simpan lewat Share / long-press).
   if (isIOS) {
     window.open(url, "_blank", "noopener");
     return;
   }
+
+  // Blob sudah siap (ketukan kedua / ketiga) -> langsung simpan.
+  if (blobCache.has(url)) {
+    triggerDownload(blobCache.get(url), filename);
+    toast("Media tersimpan. Cek notifikasi atau folder Downloads.");
+    return;
+  }
+
+  const oldLabel = btn ? btn.textContent : "";
+  const setBtn = (txt) => { if (btn) btn.textContent = txt; };
+  if (btn) btn.disabled = true;
   try {
-    const res = await fetch(url, { mode: "cors" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const blob = await res.blob();
-    const objUrl = URL.createObjectURL(blob);
-    const a = el("a", { href: objUrl, download: filename });
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
-  } catch {
-    // CORS/network gagal -> buka langsung (klik kanan -> Save link as / simpan).
+    setBtn("0%");
+    const blob = await streamFetch(url, (p) => {
+      if (p >= 0) setBtn(`${Math.round(p * 100)}%`);
+      else setBtn("Mengunduh…");
+    });
+    blobCache.set(url, blob);
+    setBtn("Menyimpan…");
+    triggerDownload(blob, filename);
+    // Kalau browser memblokir download otomatis, ketukan berikutnya pakai cache.
+    toast("Kalau file tidak muncul di Downloads, ketuk tombol unduh sekali lagi.", 6500);
+    setBtn("⬇ Simpan lagi");
+  } catch (e) {
+    console.warn("Download gagal:", e);
+    toast("Gagal unduh langsung — media dibuka di tab baru. Simpan lewat menu ⋮ browser.", 6500);
     window.open(url, "_blank", "noopener");
+    setBtn("⬇ Coba lagi");
+  } finally {
+    if (btn) btn.disabled = false;
+    if (btn && !btn.textContent) btn.textContent = oldLabel;
   }
 }
 
@@ -175,7 +240,7 @@ function mediaItemEl(item, tweet) {
     ]);
     const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh foto" });
     btn.addEventListener("click", () =>
-      downloadMedia(item.url, `${base}.jpg`));
+      downloadMedia(item.url, `${base}.jpg`, btn));
     foot.appendChild(btn);
     wrap.appendChild(foot);
     return wrap;
@@ -219,13 +284,7 @@ function mediaItemEl(item, tweet) {
   btn.addEventListener("click", async () => {
     const url = foot.querySelector(".quality")?.value || item.mp4s[item.mp4s.length - 1]?.url;
     if (!url) return;
-    btn.disabled = true;
-    const old = btn.textContent;
-    btn.textContent = "Mengunduh…";
-    const ext = item.type === "gif" ? "mp4" : "mp4";
-    await downloadMedia(url, `${base}.${ext}`);
-    btn.disabled = false;
-    btn.textContent = old;
+    await downloadMedia(url, `${base}.mp4`, btn);
 
     await addEntry({
       tweet_id: tweet.tweet_id,
@@ -274,7 +333,7 @@ function renderTweet(data, id) {
     foot.appendChild(el("span", { class: "media-label", text: `${photos.length} foto — resolusi asli` }));
     photos.forEach((p, i) => {
       const b = el("button", { class: "btn btn-ghost btn-sm", text: `⬇ Foto ${i + 1}` });
-      b.addEventListener("click", () => downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`));
+      b.addEventListener("click", () => downloadMedia(p.url, `${safeName(tweet.author.handle, id, `foto-${i + 1}`)}.jpg`, b));
       foot.appendChild(b);
     });
     card.appendChild(foot);
