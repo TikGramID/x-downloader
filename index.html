@@ -9,7 +9,19 @@
 <link rel="preconnect" href="https://api.fxtwitter.com">
 <link rel="preconnect" href="https://pbs.twimg.com">
 <link rel="stylesheet" href="css/style.css">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+  // Penangkap error global: tampilkan pesan bila ada script gagal dimuat / error JS,
+  // supaya masalah di browser user tidak "diam-diam" saja.
+  window.addEventListener("error", function (e) {
+    try {
+      var box = document.getElementById("error-box");
+      if (!box) return;
+      box.hidden = false;
+      var src = (e.target && e.target.src) ? " (gagal memuat: " + e.target.src + ")" : "";
+      box.textContent = "Terjadi error: " + (e.message || "script gagal dimuat") + src;
+    } catch (_) {}
+  }, true);
+</script>
 </head>
 <body>
 <div class="bg-glow" aria-hidden="true"></div>

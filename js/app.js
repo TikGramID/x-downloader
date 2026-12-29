@@ -1,5 +1,5 @@
 // X Downloader — logika utama (fetch tweet via FxTwitter API, unduh media, riwayat).
-import { sb, addEntry, loadHistory, removeEntry, clearHistory } from "./history.js";
+import { sbReady, addEntry, loadHistory, removeEntry, clearHistory } from "./history.js";
 
 const $input = document.getElementById("url-input");
 const $fetch = document.getElementById("fetch-btn");
@@ -278,6 +278,12 @@ function renderTweet(data, id) {
       foot.appendChild(b);
     });
     card.appendChild(foot);
+    // video/gif tetap ikut tampil walau tweet punya banyak foto
+    if (others.length) {
+      const grid2 = el("div", { class: "media-grid" });
+      for (const m of others) grid2.appendChild(mediaItemEl(m, tweet));
+      card.appendChild(grid2);
+    }
   } else {
     const grid = el("div", { class: "media-grid" });
     for (const m of [...photos, ...others]) grid.appendChild(mediaItemEl(m, tweet));
@@ -330,8 +336,9 @@ $clearHist.addEventListener("click", async () => {
 
 /* ---------- Status badge Supabase ---------- */
 
-function setBadge() {
-  if (sb) {
+async function setBadge() {
+  const client = await sbReady();
+  if (client) {
     $badge.textContent = "DB: Supabase ☁️";
     $badge.className = "badge badge-on";
   } else {

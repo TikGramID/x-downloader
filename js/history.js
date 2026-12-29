@@ -1,19 +1,41 @@
 // Riwayat download: localStorage (selalu aktif) + opsional Supabase (cloud sync).
+// Script Supabase dimuat secara dinamis & TIDAK memblokir aplikasi (ada timeout),
+// supaya app tetap jalan walau CDN lambat/diblokir.
 
 const LS_KEY = "xdL…y.v1";
 const MAX_LOCAL = 500;
+const SUPABASE_CDN = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
 
 const cfg = (window.APP_CONFIG || {});
-const hasSupabase = Boolean(
+const hasConfig = Boolean(
   cfg.SUPABASE_URL &&
   cfg.SUPABASE_ANON_KEY &&
-  cfg.SUPABASE_URL.startsWith("https://") &&
-  window.supabase
+  cfg.SUPABASE_URL.startsWith("https://")
 );
 
-export const sb = hasSupabase
-  ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY)
-  : null;
+let clientPromise = null;
+
+function createClient() {
+  return window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+}
+
+/** Resolve ke Supabase client, atau null kalau tidak dikonfigurasi/gagal dimuat. */
+export function sbReady() {
+  if (!hasConfig) return Promise.resolve(null);
+  if (window.supabase) return Promise.resolve(createClient());
+  if (!clientPromise) {
+    clientPromise = new Promise((resolve) => {
+      const done = (v) => resolve(v);
+      const s = document.createElement("script");
+      s.src = SUPABASE_CDN;
+      s.async = true;
+      s.onload = () => done(window.supabase ? createClient() : null);
+      s.onerror = () => done(null);
+      setTimeout(() => done(window.supabase ? createClient() : null), 8000);
+    });
+  }
+  return clientPromise;
+}
 
 function uuid() {
   return (crypto.randomUUID) ? crypto.randomUUID()
@@ -40,9 +62,10 @@ export async function addEntry(entry) {
   local.unshift(item);
   saveLocal(local);
 
-  if (sb) {
+  const client = await sbReady();
+  if (client) {
     try {
-      await sb.from("downloads").insert({
+      await client.from("downloads").insert({
         uid: item.uid,
         tweet_id: item.tweet_id,
         tweet_url: item.tweet_url,
@@ -62,11 +85,12 @@ export async function addEntry(entry) {
 
 export async function loadHistory() {
   const local = loadLocal();
-  if (!sb) return local;
+  const client = await sbReady();
+  if (!client) return local;
 
   let remote = [];
   try {
-    const { data, error } = await sb
+    const { data, error } = await client
       .from("downloads")
       .select("*")
       .order("created_at", { ascending: false })
@@ -92,16 +116,18 @@ export async function loadHistory() {
 export async function removeEntry(item) {
   const local = loadLocal().filter((x) => x.uid !== item.uid);
   saveLocal(local);
-  if (sb && item.uid) {
-    try { await sb.from("downloads").delete().eq("uid", item.uid); }
+  const client = await sbReady();
+  if (client && item.uid) {
+    try { await client.from("downloads").delete().eq("uid", item.uid); }
     catch (e) { console.warn("Supabase delete gagal:", e); }
   }
 }
 
 export async function clearHistory() {
   saveLocal([]);
-  if (sb) {
-    try { await sb.from("downloads").delete().neq("uid", ""); }
+  const client = await sbReady();
+  if (client) {
+    try { await client.from("downloads").delete().neq("uid", ""); }
     catch (e) { console.warn("Supabase clear gagal:", e); }
   }
 }
