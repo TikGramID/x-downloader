@@ -67,7 +67,16 @@ function setLoading(on) {
 
 /* ---------- Download media ---------- */
 
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
 async function downloadMedia(url, filename) {
+  // iOS/Safari: download blob sering diblokir di luar user-gesture atau malah
+  // diputar -> buka media langsung di tab baru (simpan lewat Share / long-press).
+  if (isIOS) {
+    window.open(url, "_blank", "noopener");
+    return;
+  }
   try {
     const res = await fetch(url, { mode: "cors" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -162,6 +171,7 @@ function mediaItemEl(item, tweet) {
     wrap.appendChild(el("img", { src: item.url, loading: "lazy", alt: "foto tweet" }));
     const foot = el("div", { class: "media-foot" }, [
       el("span", { class: "media-label", text: "Foto (resolusi asli)" }),
+      el("a", { href: item.url, target: "_blank", rel: "noopener", class: "btn btn-ghost btn-sm", text: "⧉ Buka" }),
     ]);
     const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh foto" });
     btn.addEventListener("click", () =>
@@ -185,6 +195,10 @@ function mediaItemEl(item, tweet) {
   const dur = item.duration ? ` · ${Math.round(item.duration)} dtk` : "";
   foot.appendChild(el("span", { class: "media-label", text: (item.type === "gif" ? "GIF" : "Video") + dur }));
 
+  const openLink = el("a", {
+    href: item.mp4s.length ? item.mp4s[item.mp4s.length - 1].url : item.thumbnail,
+    target: "_blank", rel: "noopener", class: "btn btn-ghost btn-sm", text: "⧉ Buka",
+  });
   if (item.mp4s.length > 1) {
     const sel = el("select", { class: "quality", title: "Pilih kualitas" });
     for (const f of item.mp4s) {
@@ -196,8 +210,10 @@ function mediaItemEl(item, tweet) {
       if (f === item.mp4s[item.mp4s.length - 1]) opt.selected = true;
       sel.appendChild(opt);
     }
+    sel.addEventListener("change", () => { openLink.href = sel.value; });
     foot.appendChild(sel);
   }
+  foot.appendChild(openLink);
 
   const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh" });
   btn.addEventListener("click", async () => {
@@ -251,7 +267,7 @@ function renderTweet(data, id) {
 
   if (photos.length > 1) {
     const grid = el("div", { class: "photo-grid" });
-    for (const p of photos) grid.appendChild(el("div", { class: "photo-cell" }, [el("img", { src: p.url, loading: "lazy", alt: "" })]));
+    for (const p of photos) grid.appendChild(el("a", { href: p.url, target: "_blank", rel: "noopener", class: "photo-cell" }, [el("img", { src: p.url, loading: "lazy", alt: "" })]));
     card.appendChild(el("div", { class: "media-grid" }, [grid]));
     // tombol unduh per foto di bawah grid
     const foot = el("div", { class: "media-foot" });
