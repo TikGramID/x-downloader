@@ -33,6 +33,12 @@ function fmtBitrate(bps) {
   return mbps >= 1 ? `${mbps.toFixed(1)} Mbps` : `${Math.round(Number(bps) / 1e3)} kbps`;
 }
 
+// Ekstrak resolusi dari URL CDN, mis. .../avc1/1280x720/xxx.mp4
+function parseRes(url) {
+  const m = String(url).match(/(\d{3,4})x(\d{3,4})(?!\d)/);
+  return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+}
+
 function fmtDate(iso) {
   try {
     return new Date(iso).toLocaleString("id-ID", {
@@ -177,12 +183,22 @@ function normalizeFx(t) {
   };
   const media = (t.media?.all || []).map((m) => {
     if (m.type === "photo") return { type: "photo", url: m.url, width: m.width, height: m.height };
-    const mp4s = (m.formats || []).filter((f) => f.type === "mp4");
+    // FxTwitter memakai field `container` ("mp4"/"m3u8"), bukan `type`.
+    let mp4s = (m.formats || [])
+      .filter((f) => (f.container === "mp4" || f.type === "mp4") && f.url)
+      .map((f) => {
+        const res = parseRes(f.url);
+        return { url: f.url, bitrate: Number(f.bitrate || 0), height: res ? res.h : 0 };
+      })
+      .sort((a, b) => a.bitrate - b.bitrate);
+    if (!mp4s.length && m.type === "gif" && m.url) {
+      mp4s = [{ url: m.url, bitrate: 0, height: 0 }]; // fallback GIF
+    }
     return {
       type: m.type === "gif" ? "gif" : "video",
       thumbnail: m.thumbnail_url || "",
       duration: m.duration || 0,
-      mp4s: mp4s.sort((a, b) => Number(a.bitrate || 0) - Number(b.bitrate || 0)),
+      mp4s,
     };
   });
   return { author, text: t.text || "", media, tweetUrl: t.url || "" };
@@ -246,9 +262,25 @@ function mediaItemEl(item, tweet) {
     return wrap;
   }
 
-  // video / gif
+  // video / gif — default: kualitas tertinggi ≤1080p (4K terlalu berat & lambat diunduh)
+  let saneIdx = item.mp4s.length - 1;
+  for (let i = 0; i < item.mp4s.length; i++) {
+    if (item.mp4s[i].height && item.mp4s[i].height <= 1080) saneIdx = i;
+  }
+  const defaultUrl = item.mp4s.length ? item.mp4s[saneIdx].url : "";
+  item.defaultUrl = defaultUrl;
+
+  if (!defaultUrl) {
+    // tidak ada varian yang bisa diunduh — tampilkan thumbnail saja
+    wrap.appendChild(el("img", { src: item.thumbnail, alt: "thumbnail", loading: "lazy" }));
+    wrap.appendChild(el("div", { class: "media-foot" }, [
+      el("span", { class: "media-label", text: "Media tidak tersedia untuk diunduh" }),
+    ]));
+    return wrap;
+  }
+
   const video = el("video", {
-    src: item.mp4s.length ? item.mp4s[item.mp4s.length - 1].url : item.thumbnail,
+    src: defaultUrl,
     poster: item.thumbnail || undefined,
     controls: true,
     preload: "metadata",
@@ -261,20 +293,19 @@ function mediaItemEl(item, tweet) {
   foot.appendChild(el("span", { class: "media-label", text: (item.type === "gif" ? "GIF" : "Video") + dur }));
 
   const openLink = el("a", {
-    href: item.mp4s.length ? item.mp4s[item.mp4s.length - 1].url : item.thumbnail,
+    href: defaultUrl,
     target: "_blank", rel: "noopener", class: "btn btn-ghost btn-sm", text: "⧉ Buka",
   });
   if (item.mp4s.length > 1) {
     const sel = el("select", { class: "quality", title: "Pilih kualitas" });
-    for (const f of item.mp4s) {
-      const h = f.height ? `${f.height}p` : "";
+    item.mp4s.forEach((f, i) => {
       const opt = el("option", {
         value: f.url,
-        text: [h || fmtBitrate(f.bitrate), fmtBitrate(f.bitrate)].filter((x, i, a) => x && a.indexOf(x) === i).join(" · "),
+        text: [f.height ? `${f.height}p` : "", fmtBitrate(f.bitrate)].filter(Boolean).join(" · "),
       });
-      if (f === item.mp4s[item.mp4s.length - 1]) opt.selected = true;
+      if (i === saneIdx) opt.selected = true;
       sel.appendChild(opt);
-    }
+    });
     sel.addEventListener("change", () => { openLink.href = sel.value; });
     foot.appendChild(sel);
   }
@@ -282,7 +313,7 @@ function mediaItemEl(item, tweet) {
 
   const btn = el("button", { class: "btn btn-primary btn-sm", text: "⬇ Unduh" });
   btn.addEventListener("click", async () => {
-    const url = foot.querySelector(".quality")?.value || item.mp4s[item.mp4s.length - 1]?.url;
+    const url = foot.querySelector(".quality")?.value || item.defaultUrl;
     if (!url) return;
     await downloadMedia(url, `${base}.mp4`, btn);
 
