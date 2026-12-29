@@ -16,9 +16,18 @@
     try {
       var box = document.getElementById("error-box");
       if (!box) return;
-      box.hidden = false;
-      var src = (e.target && e.target.src) ? " (gagal memuat: " + e.target.src + ")" : "";
-      box.textContent = "Terjadi error: " + (e.message || "script gagal dimuat") + src;
+      // Error load resource (gambar/video gagal dimuat) — abaikan, bukan bug app.
+      if (e.target && e.target !== window && e.target.tagName) {
+        if (e.target.tagName !== "SCRIPT") return;
+        box.hidden = false;
+        box.textContent = "Gagal memuat script: " + (e.target.src || "(tidak dikenal)");
+        return;
+      }
+      // Error JavaScript runtime.
+      if (e.message) {
+        box.hidden = false;
+        box.textContent = "Terjadi error: " + e.message;
+      }
     } catch (_) {}
   }, true);
 </script>
